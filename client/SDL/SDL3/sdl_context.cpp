@@ -1520,9 +1520,14 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 			break;
 		case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
 		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+		{
+			const bool enter = ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+			if (!enter && !freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon))
+				window->fitToWorkArea();
 			if (window == floatbarWindow())
-				_floatbar.setFullscreen(ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
-			break;
+				_floatbar.setFullscreen(enter);
+		}
+		break;
 		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
 			if (!resizeToScale(window))
 				return false;
@@ -2025,7 +2030,8 @@ SdlWheelAxis& SdlContext::wheelAxis(bool horizontal)
 
 bool SdlContext::resizeToScale(SdlWindow* window)
 {
-	if (freerdp_settings_get_bool(context()->settings, FreeRDP_SmartSizing))
+	if (freerdp_settings_get_bool(context()->settings, FreeRDP_SmartSizing) ||
+	    freerdp_settings_get_bool(context()->settings, FreeRDP_Fullscreen))
 		return true;
 	if (!useLocalScale())
 		return true;
@@ -2041,7 +2047,9 @@ bool SdlContext::useLocalScale() const
 		return true;
 	const auto dynResize =
 	    freerdp_settings_get_bool(context()->settings, FreeRDP_DynamicResolutionUpdate);
-	const auto fs = freerdp_settings_get_bool(context()->settings, FreeRDP_Fullscreen);
+	/* a session started in fullscreen is the monitor's size: scaled only in a window */
+	const auto fs =
+	    freerdp_settings_get_bool(context()->settings, FreeRDP_Fullscreen) && fullscreen();
 	const auto multimon = freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon);
 	return !dynResize && !fs && !multimon;
 }

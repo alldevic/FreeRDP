@@ -17,6 +17,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <algorithm>
 #include <limits>
 #include <sstream>
 #include <cmath>
@@ -262,6 +263,30 @@ void SdlWindow::fullscreen(bool enter, bool forceOriginalDisplay)
 void SdlWindow::minimize()
 {
 	SDL_MinimizeWindow(_window);
+	std::ignore = SDL_SyncWindow(_window);
+}
+
+void SdlWindow::fitToWorkArea()
+{
+	SDL_Rect area{};
+	if (!_window || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(_window), &area))
+		return;
+
+	int top = 0;
+	int left = 0;
+	int bottom = 0;
+	int right = 0;
+	std::ignore = SDL_GetWindowBordersSize(_window, &top, &left, &bottom, &right);
+	const int maxW = area.w - left - right;
+	const int maxH = area.h - top - bottom;
+
+	int w = 0;
+	int h = 0;
+	if (!SDL_GetWindowSize(_window, &w, &h) || ((w <= maxW) && (h <= maxH)))
+		return;
+
+	std::ignore = SDL_SetWindowSize(_window, std::min(w, maxW), std::min(h, maxH));
+	std::ignore = SDL_SetWindowPosition(_window, area.x + left, area.y + top);
 	std::ignore = SDL_SyncWindow(_window);
 }
 

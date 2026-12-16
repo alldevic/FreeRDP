@@ -84,6 +84,8 @@ class SdlWindow
 	void resizeable(bool use);
 	void fullscreen(bool enter, bool forceOriginalDisplay);
 	void minimize();
+	/** Shrink the window to the display's work area when it does not fit */
+	void fitToWorkArea();
 
 	[[nodiscard]] bool resizeToScale();
 	[[nodiscard]] bool resize(const SDL_Point& size);
