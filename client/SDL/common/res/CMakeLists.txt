@@ -51,6 +51,13 @@ set(RES_SVG_FILES ${CMAKE_SOURCE_DIR}/resources/FreeRDP_Icon.svg ${CMAKE_SOURCE_
 
 set(RES_FONT_FILES ${CMAKE_SOURCE_DIR}/resources/font/OpenSans-VariableFont_wdth,wght.ttf)
 
+set(RES_BMP_FILES "")
+foreach(name close lock maximize minimize restore unlock)
+  list(APPEND RES_BMP_FILES ${CMAKE_SOURCE_DIR}/resources/floatbar/floatbar_${name}.bmp
+       ${CMAKE_SOURCE_DIR}/resources/floatbar/floatbar_${name}_active.bmp
+  )
+endforeach()
+
 option(SDL_USE_COMPILED_RESOURCES "Compile in images/fonts" ON)
 
 if(SDL_USE_COMPILED_RESOURCES)
@@ -66,6 +73,10 @@ if(SDL_USE_COMPILED_RESOURCES)
 
   foreach(FILE ${RES_FONT_FILES})
     convert_to_bin("${FILE}" "fonts")
+  endforeach()
+
+  foreach(FILE ${RES_BMP_FILES})
+    convert_to_bin("${FILE}" "images")
   endforeach()
   add_compile_definitions(SDL_USE_COMPILED_RESOURCES)
 
@@ -101,6 +112,7 @@ else()
   endif()
 
   install(FILES ${RES_FONT_FILES} DESTINATION ${SDL_RESOURCE_ROOT}/fonts)
+  install(FILES ${RES_BMP_FILES} DESTINATION ${SDL_RESOURCE_ROOT}/images)
 endif()
 
 add_library(sdl-common-client-res STATIC ${RES_FILES} ${SRCS} ${FACTORY_HDR} ${FACTORY_SRCS})

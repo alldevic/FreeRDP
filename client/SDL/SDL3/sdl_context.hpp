@@ -43,6 +43,7 @@
 #include "sdl_input.hpp"
 #include "sdl_rail.hpp"
 #include "sdl_overlay.hpp"
+#include "sdl_floatbar.hpp"
 #include "sdl_wheel.hpp"
 
 #include "dialogs/sdl_connection_dialog_wrapper.hpp"
@@ -86,6 +87,12 @@ class SdlContext
 	[[nodiscard]] bool toggleOverlay();
 	[[nodiscard]] bool showOverlay(bool on);
 	[[nodiscard]] bool updateOverlay();
+
+	/** The floatbar, SDL's thread */
+	[[nodiscard]] SdlWindow* floatbarWindow();
+	void updateFloatbar();
+	/** Present the window's picture with what goes over it */
+	void present(SdlWindow& window);
 
 	[[nodiscard]] bool grabMouse() const;
 	[[nodiscard]] bool toggleGrabMouse();
@@ -358,6 +365,7 @@ class SdlContext
 	std::optional<bool> _connectionDialog;
 	std::optional<bool> _allowScreenSaver;
 	SdlOverlay _overlay{ this };
+	SdlFloatbar _floatbar{ this };
 	std::vector<rdpPointer*> _valid_pointers;
 	bool _credentialsRead = false;
 	SdlWheelAxis _wheelX;

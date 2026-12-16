@@ -573,6 +573,9 @@ bool SdlContext::createWindows()
 		_windows.insert({ window.id(), std::move(window) });
 	}
 
+	auto bar = floatbarWindow();
+	_floatbar.init(settings, title,
+	               bar && ((SDL_GetWindowFlags(bar->window()) & SDL_WINDOW_FULLSCREEN) != 0));
 	updateWindowInfo();
 	return true;
 }
@@ -1067,7 +1070,7 @@ bool SdlContext::drawToWindow(SdlWindow& window, const std::vector<SDL_Rect>& re
 			return false;
 	}
 
-	window.updateSurface((&window == overlayWindow()) ? &_overlay : nullptr);
+	present(window);
 	return true;
 }
 
@@ -1094,7 +1097,7 @@ bool SdlContext::showOverlay(bool on)
 	/* hidden: present the picture once without it */
 	auto window = overlayWindow();
 	if (window)
-		window->updateSurface();
+		present(*window);
 	return true;
 }
 
@@ -1109,8 +1112,46 @@ bool SdlContext::updateOverlay()
 	if (!SDL_GetWindowSizeInPixels(window->window(), &w, &h))
 		return true;
 	if (_overlay.update(w, h, window->rendererName()))
-		window->updateSurface(&_overlay);
+		present(*window);
 	return true;
+}
+
+SdlWindow* SdlContext::floatbarWindow()
+{
+	if (_rail.enabled() || _windows.empty())
+		return nullptr;
+
+	const auto settings = context()->settings;
+	const auto count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	for (UINT32 x = 0; x < count; x++)
+	{
+		auto monitor = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
+		if (!monitor || !monitor->is_primary)
+			continue;
+		for (auto& window : _windows)
+		{
+			if (window.second.displayIndex() == monitor->orig_screen)
+				return &window.second;
+		}
+	}
+	return &_windows.begin()->second;
+}
+
+void SdlContext::updateFloatbar()
+{
+	_floatbar.update();
+}
+
+void SdlContext::present(SdlWindow& window)
+{
+	const SdlFloatbar* floatbar = nullptr;
+	if (&window == floatbarWindow())
+	{
+		_floatbar.sync(window);
+		floatbar = &_floatbar;
+	}
+	window.updateSurface((&window == overlayWindow()) ? &_overlay : nullptr, floatbar);
 }
 
 bool SdlContext::minimizeAllWindows()
@@ -1337,6 +1378,8 @@ static bool onWindowEdge(SDL_WindowID id, float x, float y)
 
 bool SdlContext::handleEvent(const SDL_MouseMotionEvent& ev)
 {
+	if (_floatbar.handleEvent(ev))
+		return true;
 	SDL_Event copy{};
 	copy.motion = ev;
 	/* SDL follows a release outside the window with a motion clamped to its edge: drop it. */
@@ -1370,6 +1413,8 @@ bool SdlContext::handleEvent(const SDL_MouseMotionEvent& ev)
 
 bool SdlContext::handleEvent(const SDL_MouseWheelEvent& ev)
 {
+	if (_floatbar.handleEvent(ev))
+		return true;
 	SDL_Event copy{};
 	copy.wheel = ev;
 	SDL_FPoint pos{};
@@ -1470,6 +1515,14 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 	{
 		case SDL_EVENT_WINDOW_MOUSE_ENTER:
 			return restoreCursor();
+		case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+			_floatbar.pointerLeft(ev.windowID);
+			break;
+		case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+			if (window == floatbarWindow())
+				_floatbar.setFullscreen(ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
+			break;
 		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
 			if (!resizeToScale(window))
 				return false;
@@ -1554,6 +1607,8 @@ bool SdlContext::handleEvent(const SDL_DisplayEvent& ev)
 
 bool SdlContext::handleEvent(const SDL_MouseButtonEvent& ev)
 {
+	if (_floatbar.handleEvent(ev))
+		return true;
 	SDL_Event copy = {};
 	copy.button = ev;
 	if (_rail.enabled())
@@ -2158,6 +2213,8 @@ rdpPointer* SdlContext::cursor() const
 
 bool SdlContext::restoreCursor()
 {
+	if (_floatbar.ownsCursor())
+		return _floatbar.applyCursor();
 	WLog_Print(getWLog(), WLOG_TRACE, "restore cursor: %d", _cursorType);
 	switch (_cursorType)
 	{
