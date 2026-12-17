@@ -18,6 +18,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -44,6 +45,8 @@ class SdlFloatbar
 	SdlFloatbar& operator=(SdlFloatbar&& other) = delete;
 
 	void init(const rdpSettings* settings, const std::string& title, bool fullscreen);
+	/** before SDL_Quit */
+	void cleanup();
 	void setFullscreen(bool fullscreen);
 	void sync(const SdlWindow& window);
 
@@ -55,10 +58,11 @@ class SdlFloatbar
 	[[nodiscard]] bool handleEvent(const SDL_MouseMotionEvent& ev);
 	[[nodiscard]] bool handleEvent(const SDL_MouseButtonEvent& ev);
 	[[nodiscard]] bool handleEvent(const SDL_MouseWheelEvent& ev);
+	[[nodiscard]] bool handleEvent(const SDL_TouchFingerEvent& ev);
 	void pointerLeft(SDL_WindowID id);
 
-	/** on SDL_EVENT_USER_FLOATBAR */
-	void update();
+	/** on SDL_EVENT_USER_FLOATBAR from timer */
+	void update(SDL_TimerID timer);
 
 	[[nodiscard]] bool ownsCursor() const;
 	[[nodiscard]] bool applyCursor() const;
@@ -70,9 +74,14 @@ class SdlFloatbar
 	void schedule();
 
 	SdlContext* _sdl;
-	std::optional<sdl::floatbar::Model> _model;
+	std::unique_ptr<sdl::floatbar::Model> _model;
 	std::string _title;
 	SDL_TimerID _timer = 0;
+	Uint64 _timerDue = 0;
+	/* buttons whose press was the bar's: their release is too */
+	SDL_MouseButtonFlags _swallowed = 0;
+	/* the finger whose touch began on the bar: its gesture is the bar's */
+	std::optional<SDL_FingerID> _finger;
 	sdl::floatbar::Cursor _cursor = sdl::floatbar::Cursor::Session;
 	SDL_Cursor* _arrow = nullptr;
 	SDL_Cursor* _resize = nullptr;
@@ -104,5 +113,6 @@ class SdlFloatbarPainter
 	TTF_Text* _text = nullptr;
 	std::string _textKey;
 	float _fontScale = 0;
+	bool _fontFailed = false;
 	std::map<std::string, SDL_Texture*> _icons;
 };

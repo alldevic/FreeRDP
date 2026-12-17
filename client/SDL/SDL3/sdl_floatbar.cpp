@@ -22,6 +22,7 @@
 #include <tuple>
 #include <utility>
 
+#include <freerdp/client.h>
 #include <freerdp/log.h>
 
 #include "sdl_floatbar.hpp"
@@ -37,11 +38,10 @@ using sdl::floatbar::Button;
 using sdl::floatbar::Cursor;
 using sdl::floatbar::Model;
 
-static Uint32 SDLCALL onTimer(WINPR_ATTR_UNUSED void* userdata,
-                              WINPR_ATTR_UNUSED SDL_TimerID timerID,
+static Uint32 SDLCALL onTimer(WINPR_ATTR_UNUSED void* userdata, SDL_TimerID timerID,
                               WINPR_ATTR_UNUSED Uint32 interval)
 {
-	if (!sdl_push_user_event(SDL_EVENT_USER_FLOATBAR))
+	if (!sdl_push_user_event(SDL_EVENT_USER_FLOATBAR, static_cast<Sint32>(timerID)))
 		WLog_WARN(TAG, "the floatbar's timer event was not pushed");
 	return 0;
 }
@@ -59,31 +59,38 @@ SdlFloatbar::SdlFloatbar(SdlContext* sdl) : _sdl(sdl)
 
 SdlFloatbar::~SdlFloatbar()
 {
-	if (_timer)
-		std::ignore = SDL_RemoveTimer(_timer);
+	cleanup();
+}
+
+void SdlFloatbar::cleanup()
+{
+	_model.reset();
+	_cursor = Cursor::Session;
+	_swallowed = 0;
+	_finger.reset();
+	schedule();
 	SDL_DestroyCursor(_arrow);
 	SDL_DestroyCursor(_resize);
+	_arrow = nullptr;
+	_resize = nullptr;
 }
 
 void SdlFloatbar::init(const rdpSettings* settings, const std::string& title, bool fullscreen)
 {
-	_model.reset();
-	_cursor = Cursor::Session;
-	schedule();
+	cleanup();
 
 	const auto options =
 	    sdl::floatbar::Options::from(freerdp_settings_get_uint32(settings, FreeRDP_Floatbar));
 	if (!options.enabled || freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode))
 		return;
 
-	if (!_arrow)
-		_arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
-	if (!_resize)
-		_resize = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_EW_RESIZE);
+	_arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+	_resize = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_EW_RESIZE);
 
 	_title = title;
-	_model.emplace(options, freerdp_settings_get_bool(settings, FreeRDP_ToggleFullscreen),
-	               fullscreen, SDL_GetTicks());
+	_model = std::make_unique<Model>(options,
+	                                 freerdp_settings_get_bool(settings, FreeRDP_ToggleFullscreen),
+	                                 fullscreen, SDL_GetTicks());
 	schedule();
 }
 
@@ -109,7 +116,7 @@ void SdlFloatbar::sync(const SdlWindow& window)
 
 const Model* SdlFloatbar::model() const
 {
-	return _model ? &*_model : nullptr;
+	return _model.get();
 }
 
 const std::string& SdlFloatbar::title() const
@@ -129,22 +136,71 @@ bool SdlFloatbar::handleEvent(const SDL_MouseMotionEvent& ev)
 bool SdlFloatbar::handleEvent(const SDL_MouseButtonEvent& ev)
 {
 	auto window = target(ev.windowID);
-	if (!window)
-		return false;
-	if (ev.button != SDL_BUTTON_LEFT)
-		return _model->hasPointer();
+	bool consumed = window && _model->hasPointer();
+	if (window && (ev.button == SDL_BUTTON_LEFT))
+	{
+		const float d = pixelDensity(*window);
+		const float x = ev.x * d;
+		const float y = ev.y * d;
+		if (!ev.down)
+			consumed = apply(*window, _model->release(x, y, SDL_GetTicks()));
+		else
+			consumed =
+			    apply(*window, (ev.clicks == 2) ? _model->doubleClick(x, y) : _model->press(x, y));
+	}
 
-	const float d = pixelDensity(*window);
-	const float x = ev.x * d;
-	const float y = ev.y * d;
-	if (!ev.down)
-		return apply(*window, _model->release(x, y, SDL_GetTicks()));
-	return apply(*window, (ev.clicks == 2) ? _model->doubleClick(x, y) : _model->press(x, y));
+	const auto mask = SDL_BUTTON_MASK(ev.button);
+	if (ev.down)
+	{
+		_swallowed = consumed ? (_swallowed | mask) : (_swallowed & ~mask);
+		return consumed;
+	}
+	const bool swallowed = (_swallowed & mask) != 0;
+	_swallowed &= ~mask;
+	return swallowed;
 }
 
 bool SdlFloatbar::handleEvent(const SDL_MouseWheelEvent& ev)
 {
 	return target(ev.windowID) && _model->hasPointer();
+}
+
+bool SdlFloatbar::handleEvent(const SDL_TouchFingerEvent& ev)
+{
+	auto window = target(ev.windowID);
+	if (!window)
+		return false;
+	if (_finger ? (*_finger != ev.fingerID) : (ev.type != SDL_EVENT_FINGER_DOWN))
+		return false;
+
+	int w = 0;
+	int h = 0;
+	if (!SDL_GetWindowSizeInPixels(window->window(), &w, &h))
+		return false;
+	const float x = ev.x * static_cast<float>(w);
+	const float y = ev.y * static_cast<float>(h);
+	const auto now = SDL_GetTicks();
+	switch (ev.type)
+	{
+		case SDL_EVENT_FINGER_DOWN:
+			std::ignore = apply(*window, _model->motion(x, y, false, now));
+			if (!apply(*window, _model->press(x, y)))
+				return false;
+			_finger = ev.fingerID;
+			return true;
+		case SDL_EVENT_FINGER_MOTION:
+			std::ignore = apply(*window, _model->motion(x, y, true, now));
+			return true;
+		case SDL_EVENT_FINGER_UP:
+			std::ignore = apply(*window, _model->release(x, y, now));
+			std::ignore = apply(*window, _model->leave(now));
+			break;
+		default:
+			std::ignore = apply(*window, _model->cancel(now));
+			break;
+	}
+	_finger.reset();
+	return true;
 }
 
 void SdlFloatbar::pointerLeft(SDL_WindowID id)
@@ -154,8 +210,10 @@ void SdlFloatbar::pointerLeft(SDL_WindowID id)
 		std::ignore = apply(*window, _model->leave(SDL_GetTicks()));
 }
 
-void SdlFloatbar::update()
+void SdlFloatbar::update(SDL_TimerID timer)
 {
+	if (timer == _timer)
+		_timer = 0;
 	auto window = _model ? _sdl->floatbarWindow() : nullptr;
 	if (!window)
 		return;
@@ -179,7 +237,8 @@ bool SdlFloatbar::applyCursor() const
 SdlWindow* SdlFloatbar::target(SDL_WindowID id)
 {
 	auto window = _model ? _sdl->floatbarWindow() : nullptr;
-	if (!window)
+	/* a pointer the server hides and moves relatively is the session's alone */
+	if (!window || (freerdp_client_use_relative_mouse_events(_sdl->common()) && !_sdl->hasCursor()))
 		return nullptr;
 	if (window->id() != id)
 	{
@@ -225,21 +284,28 @@ void SdlFloatbar::updateCursor()
 	const auto cursor = _model ? _model->cursor() : Cursor::Session;
 	if (cursor == std::exchange(_cursor, cursor))
 		return;
-	const bool rc = (cursor == Cursor::Session) ? _sdl->restoreCursor() : applyCursor();
-	if (!rc)
+	if (!_sdl->restoreCursor())
 		WLog_WARN(TAG, "the cursor could not be set");
 }
 
 void SdlFloatbar::schedule()
 {
+	const auto now = SDL_GetTicks();
+	const auto next = _model ? _model->nextTick(now) : std::nullopt;
+	/* long overdue: its event got lost (dialogs take the events while they show) */
+	if (_timer && (now > _timerDue + 250))
+		_timer = 0;
+	/* a pending timer that is due first stays: rearming it on each motion would starve it */
+	if (_timer && next && (_timerDue <= now + *next))
+		return;
 	if (_timer)
 		std::ignore = SDL_RemoveTimer(_timer);
 	_timer = 0;
-	if (!_model)
+	if (!next)
 		return;
-	const auto next = _model->nextTick(SDL_GetTicks());
-	if (next)
-		_timer = SDL_AddTimer(static_cast<Uint32>(std::max<uint64_t>(*next, 1)), onTimer, nullptr);
+	const auto delay = std::max<uint64_t>(*next, 1);
+	_timerDue = now + delay;
+	_timer = SDL_AddTimer(static_cast<Uint32>(delay), onTimer, nullptr);
 }
 
 static std::string iconName(const Model& bar, Button button)
@@ -277,12 +343,14 @@ static std::string fit(TTF_Font* font, const std::string& text, int width)
 	    (length >= text.size()))
 		return text;
 
-	const std::string ellipsis = "\xE2\x80\xA6";
+	std::string ellipsis = "\xE2\x80\xA6";
 	int ellipsisWidth = 0;
 	std::ignore =
 	    TTF_GetStringSize(font, ellipsis.c_str(), ellipsis.size(), &ellipsisWidth, nullptr);
-	if (!TTF_MeasureString(font, text.c_str(), text.size(), std::max(0, width - ellipsisWidth),
-	                       &measured, &length))
+	/* a max_width of 0 measures without a limit */
+	const int room = width - ellipsisWidth;
+	if ((room <= 0) ||
+	    !TTF_MeasureString(font, text.c_str(), text.size(), room, &measured, &length))
 		return ellipsis;
 	return text.substr(0, length) + ellipsis;
 }
@@ -290,6 +358,7 @@ static std::string fit(TTF_Font* font, const std::string& text, int width)
 SdlFloatbarPainter::SdlFloatbarPainter(SDL_Renderer* renderer)
     : _renderer(renderer), _engine(TTF_CreateRendererTextEngine(renderer))
 {
+	WINPR_ASSERT(_renderer);
 	if (!_engine)
 		WLog_WARN(TAG, "TTF_CreateRendererTextEngine: %s", SDL_GetError());
 }
@@ -390,18 +459,19 @@ bool SdlFloatbarPainter::prepareTitle(const std::string& title, float width, flo
 	constexpr float points = 12.0F;
 	if (!_font)
 	{
+		if (_fontFailed)
+			return false;
 		auto ops = SDL3ResourceManager::get(SDLResourceManager::typeFonts(),
 		                                    "OpenSans-VariableFont_wdth,wght.ttf");
-		if (!ops)
-			return false;
-		_font = TTF_OpenFontIO(ops, true, points * scale);
+		_font = ops ? TTF_OpenFontIO(ops, true, points * scale) : nullptr;
 		if (!_font)
 		{
-			WLog_WARN(TAG, "TTF_OpenFontIO: %s", SDL_GetError());
+			WLog_WARN(TAG, "the floatbar font could not be loaded: %s", SDL_GetError());
+			_fontFailed = true;
 			return false;
 		}
 	}
-	else if (scale != _fontScale)
+	else if (std::fabs(scale - _fontScale) > 0.001F)
 		std::ignore = TTF_SetFontSize(_font, points * scale);
 	_fontScale = scale;
 

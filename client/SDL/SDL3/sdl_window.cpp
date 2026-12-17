@@ -266,11 +266,11 @@ void SdlWindow::minimize()
 	std::ignore = SDL_SyncWindow(_window);
 }
 
-void SdlWindow::fitToWorkArea()
+bool SdlWindow::fitToWorkArea()
 {
 	SDL_Rect area{};
 	if (!_window || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(_window), &area))
-		return;
+		return false;
 
 	int top = 0;
 	int left = 0;
@@ -282,12 +282,19 @@ void SdlWindow::fitToWorkArea()
 
 	int w = 0;
 	int h = 0;
-	if (!SDL_GetWindowSize(_window, &w, &h) || ((w <= maxW) && (h <= maxH)))
-		return;
+	if ((maxW <= 0) || (maxH <= 0) || !SDL_GetWindowSize(_window, &w, &h) ||
+	    ((w <= maxW) && (h <= maxH)))
+		return false;
 
-	std::ignore = SDL_SetWindowSize(_window, std::min(w, maxW), std::min(h, maxH));
-	std::ignore = SDL_SetWindowPosition(_window, area.x + left, area.y + top);
+	/* the same proportions: the picture is scaled without distortion */
+	const double scale = std::min(static_cast<double>(maxW) / w, static_cast<double>(maxH) / h);
+	const int fitW = static_cast<int>(w * scale);
+	const int fitH = static_cast<int>(h * scale);
+	std::ignore = SDL_SetWindowSize(_window, fitW, fitH);
+	std::ignore = SDL_SetWindowPosition(_window, area.x + left + ((maxW - fitW) / 2),
+	                                    area.y + top + ((maxH - fitH) / 2));
 	std::ignore = SDL_SyncWindow(_window);
+	return true;
 }
 
 bool SdlWindow::resizeToScale()

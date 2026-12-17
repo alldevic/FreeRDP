@@ -178,6 +178,7 @@ int SdlContext::join()
 void SdlContext::cleanup()
 {
 	std::unique_lock lock(_critical);
+	_floatbar.cleanup();
 	_windows.clear();
 	_dialog.destroy();
 	_primary.reset();
@@ -573,9 +574,9 @@ bool SdlContext::createWindows()
 		_windows.insert({ window.id(), std::move(window) });
 	}
 
-	auto bar = floatbarWindow();
-	_floatbar.init(settings, title,
-	               bar && ((SDL_GetWindowFlags(bar->window()) & SDL_WINDOW_FULLSCREEN) != 0));
+	_windowFullscreen = freerdp_settings_get_bool(settings, FreeRDP_Fullscreen) &&
+	                    !freerdp_settings_get_bool(settings, FreeRDP_UseMultimon);
+	_floatbar.init(settings, title, _windowFullscreen);
 	updateWindowInfo();
 	return true;
 }
@@ -1138,9 +1139,9 @@ SdlWindow* SdlContext::floatbarWindow()
 	return &_windows.begin()->second;
 }
 
-void SdlContext::updateFloatbar()
+void SdlContext::updateFloatbar(SDL_TimerID timer)
 {
-	_floatbar.update();
+	_floatbar.update(timer);
 }
 
 void SdlContext::present(SdlWindow& window)
@@ -1152,6 +1153,20 @@ void SdlContext::present(SdlWindow& window)
 		floatbar = &_floatbar;
 	}
 	window.updateSurface((&window == overlayWindow()) ? &_overlay : nullptr, floatbar);
+}
+
+/* A window manager that leaves fullscreen on its own restores its saved geometry after telling
+ * us: fit again on the moves and resizes that follow, until the window fits. */
+void SdlContext::fitPendingWindows()
+{
+	for (auto& window : _windows)
+		fitPending(window.second);
+}
+
+void SdlContext::fitPending(SdlWindow& window)
+{
+	if (_fitPending && !_windowFullscreen)
+		_fitPending = window.fitToWorkArea();
 }
 
 bool SdlContext::minimizeAllWindows()
@@ -1425,6 +1440,14 @@ bool SdlContext::handleEvent(const SDL_MouseWheelEvent& ev)
 	return SdlTouch::handleEvent(this, copy.wheel);
 }
 
+static Uint32 SDLCALL fitLater(WINPR_ATTR_UNUSED void* userdata,
+                               WINPR_ATTR_UNUSED SDL_TimerID timerID,
+                               WINPR_ATTR_UNUSED Uint32 interval)
+{
+	std::ignore = sdl_push_user_event(SDL_EVENT_USER_WINDOW_FIT);
+	return 0;
+}
+
 bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 {
 	if (!getDisplayChannelContext().handleEvent(ev))
@@ -1522,10 +1545,22 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
 		{
 			const bool enter = ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
-			if (!enter && !freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon))
-				window->fitToWorkArea();
+			/* the window manager may change it too */
+			_fullscreen = enter;
+			_windowFullscreen = enter;
+			/* an X11 window manager may add the frame later, without telling: check again */
+			_fitPending =
+			    !enter && !freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon);
+			if (_fitPending)
+			{
+				std::ignore = window->fitToWorkArea();
+				std::ignore = SDL_AddTimer(300, fitLater, nullptr);
+			}
 			if (window == floatbarWindow())
 				_floatbar.setFullscreen(enter);
+			/* the scaling and the bar may have changed without a resize to follow */
+			if (isConnected() && (!window->fill() || !drawToWindow(*window) || !restoreCursor()))
+				return false;
 		}
 		break;
 		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -1543,6 +1578,7 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 			}
 			break;
 		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			fitPending(*window);
 			if (!resizeToScale(window))
 				return false;
 			if (!window->fill())
@@ -1555,6 +1591,7 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 			break;
 		case SDL_EVENT_WINDOW_MOVED:
 		{
+			fitPending(*window);
 			auto r = window->rect();
 			auto id = window->id();
 			SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "%u: %dx%d-%dx%d", id, r.x, r.y, r.w, r.h);
@@ -1663,6 +1700,8 @@ bool SdlContext::handleEvent(const SDL_MouseButtonEvent& ev)
 
 bool SdlContext::handleEvent(const SDL_TouchFingerEvent& ev)
 {
+	if (_floatbar.handleEvent(ev))
+		return true;
 	if (!getWindowForId(ev.windowID))
 		return true;
 	/* Finger positions are normalized to the window size in points. */
@@ -2049,7 +2088,7 @@ bool SdlContext::useLocalScale() const
 	    freerdp_settings_get_bool(context()->settings, FreeRDP_DynamicResolutionUpdate);
 	/* a session started in fullscreen is the monitor's size: scaled only in a window */
 	const auto fs =
-	    freerdp_settings_get_bool(context()->settings, FreeRDP_Fullscreen) && fullscreen();
+	    freerdp_settings_get_bool(context()->settings, FreeRDP_Fullscreen) && _windowFullscreen;
 	const auto multimon = freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon);
 	return !dynResize && !fs && !multimon;
 }
@@ -2221,8 +2260,8 @@ rdpPointer* SdlContext::cursor() const
 
 bool SdlContext::restoreCursor()
 {
-	if (_floatbar.ownsCursor())
-		return _floatbar.applyCursor();
+	if (_floatbar.ownsCursor() && _floatbar.applyCursor())
+		return true;
 	WLog_Print(getWLog(), WLOG_TRACE, "restore cursor: %d", _cursorType);
 	switch (_cursorType)
 	{
@@ -2720,7 +2759,7 @@ bool SdlContext::presentRenderers()
 				                            r.width, r.height, dst, clip, visible))
 					continue;
 			}
-			window.updateSurface();
+			present(window);
 		}
 		for (auto& kv : _renderers)
 			kv.second.dirty = false;

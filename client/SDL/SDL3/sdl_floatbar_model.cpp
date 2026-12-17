@@ -16,6 +16,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "sdl_floatbar_model.hpp"
@@ -37,6 +38,11 @@ namespace sdl::floatbar
 	static constexpr float pixelsPerMs = 0.1F;
 	static constexpr uint64_t hideDelayMs = 3000;
 	static constexpr uint64_t frameMs = 10;
+
+	static bool same(float a, float b)
+	{
+		return std::fabs(a - b) < 0.001F;
+	}
 
 	bool Rect::contains(float px, float py) const
 	{
@@ -90,7 +96,7 @@ namespace sdl::floatbar
 	void Model::setParentWidth(float width)
 	{
 		width /= _scale;
-		if ((width <= 0) || (width == _parentWidth))
+		if ((width <= 0) || same(width, _parentWidth))
 			return;
 		_parentWidth = width;
 		if (_moved)
@@ -190,6 +196,9 @@ namespace sdl::floatbar
 			default:
 				return {};
 		}
+		/* a bar too narrow for all of them drops those that would cover the lock */
+		if ((button != Button::Lock) && (x < lockX + buttonStep))
+			return {};
 		return { x * _scale, buttonY * _scale, buttonWidth * _scale, buttonHeight * _scale };
 	}
 
@@ -198,8 +207,14 @@ namespace sdl::floatbar
 		return _buttons;
 	}
 
-	Result Model::motion(float x, float y, bool sessionButtonDown, uint64_t now)
+	Result Model::motion(float x, float y, bool buttonDown, uint64_t now)
 	{
+		if (!buttonDown)
+		{
+			/* the release went missing */
+			_drag = Drag::None;
+			_pressed = Button::None;
+		}
 		if (_drag != Drag::None)
 			return drag(x, y, now);
 
@@ -209,7 +224,7 @@ namespace sdl::floatbar
 			return { true, std::exchange(_hovered, hovered) != hovered };
 		}
 
-		if (sessionButtonDown || !inside(x, y))
+		if (buttonDown || !inside(x, y))
 			return _pointerInside ? leave(now) : Result{};
 
 		Result result{ true };
@@ -221,14 +236,15 @@ namespace sdl::floatbar
 		const auto hovered = buttonAt(x, y);
 		result.redraw = std::exchange(_hovered, hovered) != hovered;
 		_overGrip = gripAt(x, y) != Drag::None;
-		if (!_locked && (_target != 0))
+		if (!_locked && !same(_target, 0))
 			slide(true, now);
 		return result;
 	}
 
 	Result Model::press(float x, float y)
 	{
-		if (!inside(x, y))
+		_lastPressOnBar = inside(x, y);
+		if (!_lastPressOnBar)
 			return {};
 
 		_pressed = buttonAt(x, y);
@@ -248,16 +264,24 @@ namespace sdl::floatbar
 
 	Result Model::release(float x, float y, uint64_t now)
 	{
+		const bool outside = !inside(x, y);
 		if (_drag != Drag::None)
 		{
 			_drag = Drag::None;
+			if (outside)
+				pointerGone();
 			armHide(now);
-			return { true };
+			return { true, outside };
 		}
 
 		const auto pressed = std::exchange(_pressed, Button::None);
 		if (pressed == Button::None)
 			return { _pointerInside };
+		if (outside)
+		{
+			pointerGone();
+			armHide(now);
+		}
 		if (buttonAt(x, y) != pressed)
 			return { true, true };
 
@@ -281,7 +305,7 @@ namespace sdl::floatbar
 
 	Result Model::doubleClick(float x, float y)
 	{
-		if (inside(x, y) && (buttonAt(x, y) == Button::None) && canToggle())
+		if (_lastPressOnBar && inside(x, y) && (buttonAt(x, y) == Button::None) && canToggle())
 			return { true, false, Action::ToggleFullscreen };
 		return press(x, y);
 	}
@@ -291,32 +315,48 @@ namespace sdl::floatbar
 		if ((_drag != Drag::None) || (_pressed != Button::None))
 			return { true };
 
-		_pointerInside = false;
-		_overGrip = false;
-		const bool redraw = std::exchange(_hovered, Button::None) != Button::None;
+		const bool redraw = _hovered != Button::None;
+		pointerGone();
 		armHide(now);
 		return { false, redraw };
+	}
+
+	Result Model::cancel(uint64_t now)
+	{
+		_drag = Drag::None;
+		_pressed = Button::None;
+		return leave(now);
+	}
+
+	void Model::pointerGone()
+	{
+		_pointerInside = false;
+		_overGrip = false;
+		_hovered = Button::None;
+		_lastPressOnBar = false;
 	}
 
 	bool Model::tick(uint64_t now)
 	{
 		if (_hideAt && (now >= *_hideAt))
 			slide(false, now);
-		if (_offset == _target)
+		if (same(_offset, _target))
 			return false;
 
 		const float step = pixelsPerMs * static_cast<float>(now - _lastTick);
 		_offset = (_offset < _target) ? std::min(_offset + step, _target)
 		                              : std::max(_offset - step, _target);
 		_lastTick = now;
-		if (_offset == _target)
+		if (same(_offset, _target))
 			armHide(now);
 		return true;
 	}
 
 	std::optional<uint64_t> Model::nextTick(uint64_t now) const
 	{
-		if (_offset != _target)
+		if (!active())
+			return std::nullopt;
+		if (!same(_offset, _target))
 			return frameMs;
 		if (_hideAt)
 			return (*_hideAt > now) ? (*_hideAt - now) : 0;
@@ -326,8 +366,8 @@ namespace sdl::floatbar
 	Result Model::drag(float x, float y, uint64_t now)
 	{
 		const float dx = (x / _scale) - _dragX;
-		const float left = _left;
-		const float width = _width;
+		const float oldLeft = _left;
+		const float oldWidth = _width;
 		switch (_drag)
 		{
 			case Drag::Move:
@@ -358,7 +398,7 @@ namespace sdl::floatbar
 			default:
 				return {};
 		}
-		_moved = _moved || (left != _left) || (width != _width);
+		_moved = _moved || !same(oldLeft, _left) || !same(oldWidth, _width);
 		return { true, true };
 	}
 
@@ -431,6 +471,7 @@ namespace sdl::floatbar
 
 	void Model::resize(float left, float width)
 	{
+		width = std::max(width, minWidth);
 		if (left < 0)
 		{
 			width += left;
@@ -451,7 +492,7 @@ namespace sdl::floatbar
 
 	void Model::armHide(uint64_t now)
 	{
-		if (!_locked && (_target == 0) && !hasPointer())
+		if (!_locked && same(_target, 0) && !hasPointer())
 			_hideAt = now + hideDelayMs;
 		else
 			_hideAt.reset();

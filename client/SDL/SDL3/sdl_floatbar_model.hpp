@@ -113,14 +113,17 @@ namespace sdl::floatbar
 		[[nodiscard]] Rect buttonArea(Button button) const;
 		[[nodiscard]] const std::vector<Button>& buttons() const;
 
-		Result motion(float x, float y, bool sessionButtonDown, uint64_t now);
-		Result press(float x, float y);
-		Result release(float x, float y, uint64_t now);
-		Result doubleClick(float x, float y);
-		Result leave(uint64_t now);
+		/** buttonDown: a mouse button or a finger is down */
+		[[nodiscard]] Result motion(float x, float y, bool buttonDown, uint64_t now);
+		[[nodiscard]] Result press(float x, float y);
+		[[nodiscard]] Result release(float x, float y, uint64_t now);
+		[[nodiscard]] Result doubleClick(float x, float y);
+		[[nodiscard]] Result leave(uint64_t now);
+		/** the press ended without a release, e.g. a cancelled touch */
+		[[nodiscard]] Result cancel(uint64_t now);
 
 		/** @return true when the bar moved */
-		bool tick(uint64_t now);
+		[[nodiscard]] bool tick(uint64_t now);
 		/** ms until tick() has work, nothing when idle */
 		[[nodiscard]] std::optional<uint64_t> nextTick(uint64_t now) const;
 
@@ -139,11 +142,12 @@ namespace sdl::floatbar
 		[[nodiscard]] Drag gripAt(float x, float y) const;
 		[[nodiscard]] bool canToggle() const;
 		void place();
-		Result drag(float x, float y, uint64_t now);
+		[[nodiscard]] Result drag(float x, float y, uint64_t now);
 		void setGeometry(float left, float width);
 		void resize(float left, float width);
 		void slide(bool show, uint64_t now);
 		void armHide(uint64_t now);
+		void pointerGone();
 
 		Options _options;
 		std::vector<Button> _buttons;
@@ -163,6 +167,7 @@ namespace sdl::floatbar
 
 		bool _pointerInside = false;
 		bool _overGrip = false;
+		bool _lastPressOnBar = false;
 		Button _hovered = Button::None;
 		Button _pressed = Button::None;
 		Drag _drag = Drag::None;

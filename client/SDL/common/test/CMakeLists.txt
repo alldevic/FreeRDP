@@ -5,8 +5,14 @@ set(${MODULE_PREFIX}_DRIVER ${MODULE_NAME}.cpp)
 
 set(${MODULE_PREFIX}_TESTS TestSDLPrefs.cpp TestSDLAadHelper.cpp)
 if(WITH_CLIENT_SDL3)
-  list(APPEND ${MODULE_PREFIX}_TESTS TestSDLRailWindowStyle.cpp TestSDLWebClipOffers.cpp TestSDLWheel.cpp
-       TestSDLOverlayModel.cpp TestSDLFloatbarModel.cpp
+  list(
+    APPEND
+    ${MODULE_PREFIX}_TESTS
+    TestSDLRailWindowStyle.cpp
+    TestSDLWebClipOffers.cpp
+    TestSDLWheel.cpp
+    TestSDLOverlayModel.cpp
+    TestSDLFloatbarModel.cpp
   )
 endif()
 

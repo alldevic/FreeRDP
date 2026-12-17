@@ -10,12 +10,15 @@ using sdl::floatbar::Model;
 using sdl::floatbar::Options;
 using sdl::floatbar::Position;
 
-#define CHECK(cond)                                              \
-	if (!(cond))                                                 \
-	{                                                            \
-		(void)fprintf(stderr, "line %d: %s\n", __LINE__, #cond); \
-		return __LINE__;                                         \
-	}
+#define CHECK(cond)                                                  \
+	do                                                               \
+	{                                                                \
+		if (!(cond))                                                 \
+		{                                                            \
+			(void)fprintf(stderr, "line %d: %s\n", __LINE__, #cond); \
+			return __LINE__;                                         \
+		}                                                            \
+	} while (0)
 
 /* /floatbar without arguments */
 static constexpr uint32_t defaults = 0x17;
@@ -170,6 +173,9 @@ static int checkAutoHide()
 	std::ignore = m.leave(6000);
 	CHECK(!m.nextTick(6000));
 
+	/* not shown in this mode: nothing to wait for */
+	CHECK(!bar(visibleUnlocked, false).nextTick(0));
+
 	auto hidden = bar(hiddenUnlocked);
 	CHECK(hidden.bounds().y == -25);
 	CHECK(!hidden.nextTick(0));
@@ -210,6 +216,14 @@ static int checkDrag()
 	CHECK(m.bounds().w == 676);
 	CHECK(m.release(672 + 674, 10, 0).consumed);
 
+	/* narrowed from the right below the minimum: it stays where it was */
+	m = bar(defaults);
+	CHECK(m.press(672 + 574, 10).consumed);
+	CHECK(m.motion(672 + 374, 10, true, 0).consumed);
+	CHECK(m.bounds().x == 672);
+	CHECK(m.bounds().w == 468);
+	CHECK(m.release(672 + 374, 10, 0).consumed);
+
 	m = bar(defaults);
 	CHECK(m.press(674, 10).consumed);
 	CHECK(m.motion(1174, 10, true, 0).consumed);
@@ -238,6 +252,8 @@ static int checkPointer()
 	CHECK(!m.hasPointer());
 
 	CHECK(m.motion(972, 10, false, 0).consumed);
+	CHECK(m.press(972, 10).consumed);
+	CHECK(m.release(972, 10, 0).consumed);
 	CHECK(m.doubleClick(972, 10).action == Action::ToggleFullscreen);
 	CHECK(m.release(972, 10, 0).consumed);
 	CHECK(m.doubleClick(centerOf(m, Button::Close), 10).consumed);
@@ -245,10 +261,57 @@ static int checkPointer()
 	return 0;
 }
 
+static int checkLostEvents()
+{
+	/* a release that never came: the next plain motion neither drags nor toggles */
+	auto m = bar(defaults);
+	CHECK(m.press(972, 10).consumed);
+	CHECK(m.motion(972, 80, false, 0).action == Action::None);
+	CHECK(m.bounds().x == 672);
+	CHECK(!m.hasPointer());
+
+	/* a double click whose first click was the session's */
+	CHECK(!m.press(960, 29).consumed);
+	const auto r = m.doubleClick(960, 25);
+	CHECK(r.consumed && (r.action == Action::None));
+	CHECK(m.release(960, 25, 0).consumed);
+
+	/* a touch that was cancelled */
+	CHECK(m.press(972, 10).consumed);
+	std::ignore = m.cancel(0);
+	CHECK(!m.hasPointer());
+	return 0;
+}
+
+static int checkReleaseOutside()
+{
+	/* dragged off the bar in a window: released outside, it hides again */
+	auto m = bar(0x35, false);
+	CHECK(m.motion(972, 10, false, 0).consumed);
+	CHECK(m.press(972, 10).consumed);
+	CHECK(m.motion(972, 200, true, 0).action == Action::None);
+	CHECK(m.release(972, 200, 0).consumed);
+	CHECK(!m.hasPointer());
+	CHECK(m.cursor() == Cursor::Session);
+	CHECK(m.nextTick(0) == 3000);
+	return 0;
+}
+
+static int checkNarrow()
+{
+	auto m = bar(defaults);
+	m.setParentWidth(150);
+	CHECK(m.buttonArea(Button::Minimize).w == 0);
+	CHECK(m.buttonArea(Button::Restore).w > 0);
+	CHECK(m.buttonArea(Button::Lock).w > 0);
+	return 0;
+}
+
 int TestSDLFloatbarModel([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
-	for (auto* check : { checkOptions, checkPlacement, checkActive, checkButtons, checkClicks,
-	                     checkAutoHide, checkDrag, checkPointer })
+	for (auto* check :
+	     { checkOptions, checkPlacement, checkActive, checkButtons, checkClicks, checkAutoHide,
+	       checkDrag, checkPointer, checkLostEvents, checkReleaseOutside, checkNarrow })
 	{
 		const int rc = check();
 		if (rc != 0)
