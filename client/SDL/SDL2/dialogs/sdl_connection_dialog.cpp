@@ -453,7 +453,7 @@ std::string SDLConnectionDialog::print(const char* fmt, va_list ap)
 	{
 		res.resize(128);
 		if (size > 0)
-			res.resize(WINPR_ASSERTING_INT_CAST(size_t, size));
+			res.resize(static_cast<size_t>(size) + 1);
 
 		va_list copy = {};
 		va_copy(copy, ap);
@@ -463,7 +463,7 @@ std::string SDLConnectionDialog::print(const char* fmt, va_list ap)
 		WINPR_PRAGMA_DIAG_POP
 		va_end(copy);
 
-	} while ((size > 0) && (static_cast<size_t>(size) > res.size()));
+	} while ((size > 0) && (static_cast<size_t>(size) >= res.size()));
 
 	return res;
 }
